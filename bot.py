@@ -14,7 +14,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 from telegram.error import NetworkError
 from telegram.request import HTTPXRequest
 
-from media import MediaError, SPOTIFY_HOSTS, download, is_youtube_link, public_link, spotify_source
+from media import MediaError, SPOTIFY_HOSTS, download, is_youtube_link, public_link, spotify_source, youtube_chapters
 
 NAME = "High King Galad"
 UPLOAD_PART_BYTES = 49_000_000
@@ -73,9 +73,13 @@ async def link_message(update, context):
     context.user_data["pending"] = (request_id, link, time.monotonic() + 900)
     audio = InlineKeyboardButton("فقط صدا (MP3)", callback_data=f"get:{request_id}:audio")
     video = InlineKeyboardButton("ویدئو", callback_data=f"get:{request_id}:video")
+    buttons = [[video, audio]]
+    if is_youtube_link(link):
+        buttons.append([InlineKeyboardButton("انتخاب فصل یوتوب", callback_data=f"get:{request_id}:chapters")])
+    context.user_data.pop("chapters", None)
     await message.reply_text(
         "ویدئو را بفرستم یا فقط صدای روی ویدئو را به‌صورت MP3؟",
-        reply_markup=InlineKeyboardMarkup([[video, audio]]),
+        reply_markup=InlineKeyboardMarkup(buttons),
     )
 
 
@@ -93,17 +97,60 @@ async def select_format(update, context):
     if context.bot_data.get("busy"):
         await query.answer("یک دانلود در حال اجراست. بعد از پایان، دوباره بزن.", show_alert=True)
         return
+    section = None
+    if "-" in mode:
+        mode, index = mode.split("-")
+        choices = context.user_data.get("chapters", [])
+        if int(index) >= len(choices):
+            await query.answer("این فصل در دسترس نیست.", show_alert=True)
+            return
+        _, start, end = choices[int(index)]
+        section = (start, end)
     context.bot_data["busy"] = True
-    context.user_data.pop("pending")
+    if mode != "chapters":
+        context.user_data.pop("pending")
+        context.user_data.pop("chapters", None)
     try:
         await query.answer()
-        await query.edit_message_text("در حال دانلود…")
-        await deliver(query.message, link, mode)
+        if mode == "chapters":
+            await show_chapters(query.message, context, request_id, link)
+        else:
+            await query.edit_message_text("در حال دانلود…")
+            if section is None:
+                await deliver(query.message, link, mode)
+            else:
+                await deliver(query.message, link, mode, section=section)
     finally:
         context.bot_data["busy"] = False
 
 
-async def deliver(message, link, mode, *, spotify=False):
+async def show_chapters(message, context, request_id, link):
+    if not is_youtube_link(link):
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix="galad-chapters-") as folder:
+            chapters = await youtube_chapters(link, folder)
+    except (MediaError, TimeoutError, ValueError):
+        await message.reply_text("فصل‌ها خوانده نشدند. دوباره امتحان کن.")
+        return
+    if not chapters:
+        await message.reply_text("این ویدئو فصل مشخص‌شده‌ای ندارد.")
+        return
+    context.user_data["chapters"] = chapters
+    context.user_data["pending"] = (request_id, link, time.monotonic() + 900)
+    rows = []
+    for index, (title, start, _) in enumerate(chapters):
+        minutes, seconds = divmod(int(start), 60)
+        label = f"{minutes}:{seconds:02d} {title[:35]}"
+        rows.append([
+            InlineKeyboardButton(f"ویدئو · {label}", callback_data=f"get:{request_id}:video-{index}"),
+            InlineKeyboardButton(f"MP3 · {label}", callback_data=f"get:{request_id}:audio-{index}"),
+        ])
+    for offset in range(0, len(rows), 20):
+        await message.reply_text("فصل و نوع فایل را انتخاب کن.", reply_markup=InlineKeyboardMarkup(rows[offset:offset + 20]))
+
+
+async def deliver(message, link, mode, *, spotify=False, section=None):
     try:
         with tempfile.TemporaryDirectory(prefix="high-king-galad-") as folder:
             caption = None
@@ -111,7 +158,8 @@ async def deliver(message, link, mode, *, spotify=False):
                 link, track = await spotify_source(link, folder)
                 mode = "audio"
                 caption = f"{track}\nمنبع: {link}"
-            paths, partial = await download(link, mode, folder)
+            options = {"section": section} if section is not None else {}
+            paths, partial = await download(link, mode, folder, **options)
             for path in paths:
                 if path.stat().st_size > UPLOAD_PART_BYTES:
                     await send_in_parts(message, path, caption)
@@ -209,7 +257,7 @@ def main():
     app.add_handler(CommandHandler("start", start, filters=PRIVATE))
     app.add_handler(CommandHandler("id", show_id, filters=PRIVATE))
     app.add_handler(MessageHandler(PRIVATE & filters.TEXT & ~filters.COMMAND, link_message))
-    app.add_handler(CallbackQueryHandler(select_format, pattern=r"^get:[\w-]{11}:(?:video|audio)$"))
+    app.add_handler(CallbackQueryHandler(select_format, pattern=r"^get:[\w-]{11}:(?:chapters|(?:video|audio)(?:-[0-9]{1,6})?)$"))
     app.add_error_handler(report_error)
     app.run_polling(allowed_updates=["message", "callback_query"], timeout=15, bootstrap_retries=3)
 

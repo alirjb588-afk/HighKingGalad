@@ -232,7 +232,24 @@ async def spotify_source(link, directory):
     raise MediaError("نسخه‌ای با نام آهنگ و هنرمند در نتایج یوتوب پیدا نشد.")
 
 
-async def download(link, mode, directory):
+async def youtube_chapters(link, directory):
+    code, output, stderr = await run_ytdlp(
+        ["--no-playlist", "--skip-download", "--match-filters", "!is_live",
+         "--print", "%(chapters)j", "--", link], directory, 45,
+    )
+    if code:
+        raise source_error(stderr) or MediaError("خواندن فصل‌های یوتوب ممکن نشد.")
+    chapters = json.loads(output.strip() or "null")
+    result = []
+    for chapter in chapters or []:
+        start, end = chapter.get("start_time"), chapter.get("end_time")
+        if (type(start) in (int, float) and type(end) in (int, float)
+                and 0 <= start < end < float("inf")):
+            result.append((chapter.get("title") or "فصل", start, end))
+    return result
+
+
+async def download(link, mode, directory, *, section=None):
     directory = Path(directory)
     title_audio = mode == "audio" and is_youtube_link(link)
     common = [
@@ -241,6 +258,10 @@ async def download(link, mode, directory):
         "-o", "%(playlist_index|0)s-%(id).60B.%(ext)s",
         "--print", "after_move:%(.{filepath,title})j" if title_audio else "after_move:%(filepath)j",
     ]
+    if section is not None:
+        start, end = section
+        common.extend(["--download-sections", f"*{start:.6f}-{end:.6f}",
+                       "--force-keyframes-at-cuts"])
     modes = (
         [["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "128K"]]
         if mode == "audio" else
@@ -260,7 +281,7 @@ async def download(link, mode, directory):
             audio_title_path(path, paths[path]) if title_audio else path
             for path in list(paths)[:MAX_ITEMS] if path.stat().st_size > 0
         ]
-        if usable:
+        if usable and (section is None or code == 0):
             return usable, code != 0 or len(usable) != len(paths)
         if error := source_error(stderr):
             raise error
