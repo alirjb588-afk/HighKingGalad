@@ -103,6 +103,15 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MediaTests(unittest.TestCase):
+    def test_twitter_post_without_video_gets_specific_error(self):
+        with tempfile.TemporaryDirectory() as folder, patch(
+            "media.run_ytdlp",
+            return_value=(1, "", "ERROR: [twitter] No video could be found in this tweet"),
+        ) as run:
+            with self.assertRaisesRegex(MediaError, "پست توییتر ویدئوی قابل دانلود ندارد"):
+                asyncio.run(download("https://x.com/example/status/123", "video", folder))
+            run.assert_awaited_once()
+
     def test_youtube_login_challenge_is_reported_before_quality_retry(self):
         error = "ERROR: [youtube] Sign in to confirm you’re not a bot"
         with tempfile.TemporaryDirectory() as folder, patch(

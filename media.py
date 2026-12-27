@@ -28,6 +28,10 @@ class MediaError(Exception):
 
 def source_error(stderr):
     details = stderr.casefold().replace("’", "'")
+    if "no video could be found in this tweet" in details or re.search(r"media #\d+ is not a video", details):
+        return MediaError("این پست توییتر ویدئوی قابل دانلود ندارد.")
+    if "syndication endpoint returned empty json response" in details:
+        return MediaError("توییتر اطلاعات این پست را برنگرداند. لینک یک پست عمومی را امتحان کن.")
     if "confirm you're not a bot" in details:
         return MediaError("یوتوب برای مسیر فعلی سرور درخواست ورود کرد. این خطا به حجم فایل مربوط نیست.")
     if any(reason in details for reason in ("private video", "members-only", "sign in to confirm your age")):
@@ -140,6 +144,7 @@ async def run_ytdlp_once(args, directory, timeout):
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-plugin-dirs",
         "--no-cache-dir", "--js-runtimes", "node", "--socket-timeout", "15",
+        "--extractor-args", "twitter:api=syndication",
         "--retries", "2", "--fragment-retries", "2", "--no-progress", *proxy_args, *args,
         cwd=directory, env=env, start_new_session=True,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
